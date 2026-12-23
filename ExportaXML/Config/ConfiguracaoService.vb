@@ -98,7 +98,8 @@ Public Class ConfiguracaoService
                     Try
                         Dim destino = Caminho & ".antes-da-migracao"
                         If File.Exists(Caminho) AndAlso Not File.Exists(destino) Then File.Copy(Caminho, destino)
-                    Catch
+                    Catch ex As Exception
+                        LogService.RegistrarFalhaTolerada("Não foi possível guardar a cópia de segurança antes da migração do config.json", ex)
                     End Try
                 End Sub
 
@@ -227,8 +228,9 @@ Public Class ConfiguracaoService
                 })
                 ' Salva a migração imediatamente para que a UI passe a mostrar esta entrada
                 Salvar(config)
-            Catch
-                ' Silencioso: se falhar a gravação, ainda retornamos o objeto em memória
+            Catch ex As Exception
+                ' Se falhar a gravação, ainda retornamos o objeto em memória (mas fica registrado).
+                LogService.RegistrarFalhaTolerada("Não foi possível gravar a migração do destinatário antigo no config.json", ex)
             End Try
         End If
 
@@ -290,12 +292,14 @@ Public Class ConfiguracaoService
                     Return doBackup
                 End If
             End If
-        Catch
+        Catch ex As Exception
+            LogService.RegistrarFalhaTolerada("A cópia de segurança do config.json também não pôde ser lida", ex, Path.Combine(LogService.PastaLogs, "Configuracao.log"))
         End Try
 
         Try
             File.Copy(Caminho, Caminho & $".corrompido-{DateTime.Now:yyyyMMdd-HHmmss}")
-        Catch
+        Catch ex As Exception
+            LogService.RegistrarFalhaTolerada("Não foi possível guardar uma cópia do config.json danificado", ex, Path.Combine(LogService.PastaLogs, "Configuracao.log"))
         End Try
 
         _avisoLeitura = "O arquivo de configuração estava danificado e não pôde ser recuperado. As configurações (bancos, e-mail e agendamento) precisam ser feitas de novo. Uma cópia do arquivo antigo foi guardada na pasta ExportaXML do ProgramData."

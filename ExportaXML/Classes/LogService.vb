@@ -79,4 +79,23 @@ Public Class LogService
         Registrar(CaminhoLogAtividade, mensagem)
     End Sub
 
+    ''' <summary>
+    ''' Registra uma falha que o programa decidiu tolerar (segue em frente), para
+    ''' que ela não fique invisível — antes esses casos eram <c>Catch</c> vazios.
+    ''' NUNCA lança exceção: se o próprio log falhar (disco cheio, sem permissão),
+    ''' não há mais nada a fazer, e uma falha secundária não pode derrubar quem
+    ''' já estava tratando outra.
+    ''' </summary>
+    ''' <param name="contexto">O que estava sendo feito, em uma frase curta.</param>
+    ''' <param name="ex">A exceção tolerada.</param>
+    ''' <param name="caminhoArquivo">Log de destino; se omitido, usa o log de atividade.</param>
+    Public Shared Sub RegistrarFalhaTolerada(contexto As String, ex As Exception, Optional caminhoArquivo As String = Nothing)
+        Try
+            Registrar(If(String.IsNullOrWhiteSpace(caminhoArquivo), CaminhoLogAtividade, caminhoArquivo),
+                      $"AVISO: {contexto} (seguiu em frente) -> {ex.GetType().Name}: {ex.Message}")
+        Catch
+            ' O próprio log falhou: nada a fazer.
+        End Try
+    End Sub
+
 End Class

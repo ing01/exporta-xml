@@ -75,6 +75,7 @@ Partial Class FrmPrincipal
         lblQuantidade = New Label()
         pbExportacao = New ProgressBar()
         btnExportar = New Button()
+        btnGerarXml = New Button()
         dgvCupons = New DataGridView()
         lblAvisoSemXml = New Label()
         Modelo = New DataGridViewTextBoxColumn()
@@ -156,6 +157,7 @@ Partial Class FrmPrincipal
         tabExportar.Controls.Add(lblQuantidade)
         tabExportar.Controls.Add(pbExportacao)
         tabExportar.Controls.Add(btnExportar)
+        tabExportar.Controls.Add(btnGerarXml)
         tabExportar.Controls.Add(dgvCupons)
         tabExportar.Controls.Add(lblAvisoSemXml)
         tabExportar.Location = New Point(4, 24)
@@ -665,6 +667,17 @@ Partial Class FrmPrincipal
         btnExportar.TabIndex = 4
         btnExportar.Text = "Exportar"
         btnExportar.UseVisualStyleBackColor = False
+        '
+        ' btnGerarXml
+        '
+        btnGerarXml.Font = New Font("Arial", 9F, FontStyle.Bold, GraphicsUnit.Point, CByte(0))
+        btnGerarXml.Location = New Point(444, 315)
+        btnGerarXml.Name = "btnGerarXml"
+        btnGerarXml.Size = New Size(150, 38)
+        btnGerarXml.TabIndex = 7
+        btnGerarXml.Text = "Gerar XML"
+        btnGerarXml.UseVisualStyleBackColor = True
+        btnGerarXml.Visible = False
         ' 
         ' dgvCupons
         ' 
@@ -692,7 +705,7 @@ Partial Class FrmPrincipal
         lblAvisoSemXml.Name = "lblAvisoSemXml"
         lblAvisoSemXml.Size = New Size(600, 18)
         lblAvisoSemXml.TabIndex = 6
-        lblAvisoSemXml.Text = "As linhas em destaque não têm XML gerado e por isso não serão exportadas."
+        lblAvisoSemXml.Text = "Linhas em destaque não têm XML e não serão exportadas. NFC-e emitidas: use ""Gerar XML""."
         lblAvisoSemXml.Visible = False
         '
         ' Modelo
@@ -1147,6 +1160,7 @@ Partial Class FrmPrincipal
     Friend WithEvents btnDestino As Button
     Friend WithEvents btnPesquisar As Button
     Friend WithEvents btnExportar As Button
+    Friend WithEvents btnGerarXml As Button
     Friend WithEvents pbExportacao As ProgressBar
     Friend WithEvents lblStatus As Label
     Friend WithEvents lblQuantidade As Label

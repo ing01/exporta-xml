@@ -284,27 +284,149 @@ Public Class FrmPrincipal
         Next
 
         lblAvisoSemXml.Visible = existeSemXml
+
+        btnGerarXml.Visible = ChavesParaGerarXml().Count > 0
     End Sub
 
     ''' <summary>
-    ''' Botão "Exportar": conta quantos XMLs batem com os filtros (pra
-    ''' preencher a barra de progresso), exporta — uma empresa só ou todas de
-    ''' uma vez, conforme o combo de Empresa — e, ao final, pergunta se quer
-    ''' enviar o ZIP resultante por e-mail. Desabilitado quando a Direção é
-    ''' "Entrada" (ver <see cref="AtualizarModoDirecao"/>).
+    ''' Chaves das NFC-e da grade que estão "EMITIDA (SEM XML)" — as únicas que o
+    ''' botão "Gerar XML" tenta resolver (cancelada/inutilizada nunca entram).
+    ''' </summary>
+    Private Function ChavesParaGerarXml() As List(Of String)
+        Dim chaves As New List(Of String)
+        Dim tabela = TryCast(dgvCupons.DataSource, DataTable)
+
+        If tabela Is Nothing OrElse
+           Not (tabela.Columns.Contains("Modelo") AndAlso tabela.Columns.Contains("Status") AndAlso tabela.Columns.Contains("Chave")) Then
+            Return chaves
+        End If
+
+        For Each linha As DataRow In tabela.Rows
+            If Convert.ToString(linha("Modelo")) = "NFC-e" AndAlso
+               Convert.ToString(linha("Status")) = "EMITIDA (SEM XML)" AndAlso
+               Not String.IsNullOrWhiteSpace(Convert.ToString(linha("Chave"))) Then
+                chaves.Add(Convert.ToString(linha("Chave")).Trim())
+            End If
+        Next
+
+        Return chaves
+    End Function
+
+    Private _gerandoXml As Boolean
+    Private _cancelamentoGerarXml As Threading.CancellationTokenSource
+
+    ''' <summary>
+    ''' Botão "Gerar XML": para as NFC-e "EMITIDA (SEM XML)" da grade, consulta a SEFAZ e,
+    ''' se confirmar a autorização, grava o XML no cupom (ver <see cref="GeradorXML"/>).
+    ''' Segundo clique durante a execução cancela.
+    ''' </summary>
+    Private Async Sub btnGerarXml_Click(sender As Object, e As EventArgs) Handles btnGerarXml.Click
+        If _gerandoXml Then
+            _cancelamentoGerarXml?.Cancel()
+            Return
+        End If
+
+        Dim chaves = ChavesParaGerarXml()
+        If chaves.Count = 0 Then Return
+
+        Dim confirmar = MessageBox.Show(
+            $"Serão consultadas na SEFAZ {chaves.Count} NFC-e que estão sem XML." & vbCrLf & vbCrLf &
+            "O XML só será gravado quando a SEFAZ confirmar que a nota foi autorizada e o protocolo conferir com a assinatura. " &
+            "Nada é gravado em caso de dúvida." & vbCrLf & vbCrLf &
+            "Continuar?",
+            "Gerar XML", MessageBoxButtons.YesNo, MessageBoxIcon.Question)
+        If confirmar <> DialogResult.Yes Then Return
+
+        Dim empresaSelecionada = DirectCast(cboEmpresa.SelectedItem, EmpresaItem)
+        Dim conexoes As List(Of ConexaoBanco) =
+            If(empresaSelecionada.Codigo <> 0,
+               New List(Of ConexaoBanco) From {empresaSelecionada.Conexao},
+               ConfiguracaoService.Carregar().Conexoes)
+
+        _gerandoXml = True
+        _cancelamentoGerarXml = New Threading.CancellationTokenSource()
+        Dim token = _cancelamentoGerarXml.Token
+
+        grpFiltros.Enabled = False
+        btnPesquisar.Enabled = False
+        btnExportar.Enabled = False
+        btnGerarXml.Text = "Cancelar"
+
+        Dim andamento As New Progress(Of Tuple(Of Integer, Integer))(
+            Sub(p) AtualizarBarraProgresso(p.Item1, p.Item2))
+
+        Dim resultado As GeradorXML.Resultado = Nothing
+        Dim cancelado As Boolean = False
+
+        Try
+            resultado = Await Task.Run(
+                Function() GeradorXML.Executar(
+                    conexoes, chaves,
+                    Sub(feitos, total) DirectCast(andamento, IProgress(Of Tuple(Of Integer, Integer))).Report(Tuple.Create(feitos, total)),
+                    token))
+        Catch ex As OperationCanceledException
+            cancelado = True
+        Catch ex As Exception
+            LogService.RegistrarAtividade($"Gerar XML -> ERRO: {ErroAmigavel.Traduzir(ex)} | Técnico: {ex}")
+            MessageBox.Show("Não foi possível gerar os XMLs." & vbCrLf & vbCrLf & ErroAmigavel.Traduzir(ex),
+                            "Gerar XML", MessageBoxButtons.OK, MessageBoxIcon.Error)
+        Finally
+            _gerandoXml = False
+            _cancelamentoGerarXml?.Dispose()
+            _cancelamentoGerarXml = Nothing
+            grpFiltros.Enabled = True
+            btnPesquisar.Enabled = True
+            btnExportar.Enabled = True
+            btnGerarXml.Text = "Gerar XML"
+        End Try
+
+        If cancelado Then
+            MessageBox.Show("Geração cancelada. O que já havia sido gravado foi mantido.", "Gerar XML",
+                            MessageBoxButtons.OK, MessageBoxIcon.Information)
+        ElseIf resultado IsNot Nothing Then
+            Dim texto As String = $"XMLs gerados: {resultado.Gerados}" & vbCrLf & $"Não gerados: {resultado.Falhas.Count}"
+
+            If resultado.Falhas.Count > 0 Then
+                texto &= vbCrLf & vbCrLf & "Motivos (primeiros 15):" & vbCrLf &
+                    String.Join(vbCrLf, resultado.Falhas.Take(15).Select(Function(f) $"COO {f.Documento}: {f.Motivo}")) &
+                    vbCrLf & vbCrLf & "A lista completa está no log de atividades."
+            End If
+
+            MessageBox.Show(texto, "Gerar XML", MessageBoxButtons.OK,
+                            If(resultado.Falhas.Count = 0, MessageBoxIcon.Information, MessageBoxIcon.Warning))
+        End If
+
+        ' Atualiza a grade para refletir o que foi gravado.
+        btnPesquisar_Click(Nothing, EventArgs.Empty)
+    End Sub
+
+    ''' <summary>
+    ''' Botão "Exportar": monta os parâmetros a partir da tela, roda a exportação
+    ''' (<see cref="ExportacaoManual"/>) em segundo plano e, ao final, pergunta se
+    ''' quer enviar o ZIP resultante por e-mail. Enquanto exporta, o próprio botão
+    ''' vira "Cancelar" e os filtros ficam travados.
     ''' </summary>
     ''' <remarks>
-    ''' A barra de progresso é atualizada via <c>Application.DoEvents()</c>
-    ''' chamado manualmente após cada etapa — o projeto não usa Task/Await
-    ''' nesta parte (só na Atualização automática), então sem o DoEvents a
-    ''' tela ficaria congelada até o fim de toda a exportação.
+    ''' A exportação roda em <c>Task.Run</c>; só os avisos de andamento voltam pra
+    ''' thread da tela (via <see cref="Progress(Of T)"/>). Antes isso rodava na
+    ''' própria thread da tela, "respirando" com <c>Application.DoEvents()</c> —
+    ''' o que permitia cliques reentrantes e deixava a janela "Não respondendo"
+    ''' em exportações longas. Cancelar apaga o ZIP parcial.
     ''' </remarks>
-    Private Sub btnExportar_Click(sender As Object, e As EventArgs) Handles btnExportar.Click
-        ' O Application.DoEvents() abaixo deixa a tela processar cliques: sem esta
-        ' trava, um segundo clique em Exportar rodava uma segunda exportação por cima da primeira.
-        If _exportando Then Exit Sub
+    Private Async Sub btnExportar_Click(sender As Object, e As EventArgs) Handles btnExportar.Click
+        ' Segundo clique durante a exportação = pedido de cancelamento.
+        If _exportando Then
+            _cancelamentoExportacao?.Cancel()
+            btnExportar.Enabled = False
+            lblStatus.Text = "Cancelando..."
+            Return
+        End If
+
         _exportando = True
         Dim operacao = OperacaoEmAndamento.Iniciar()
+        _cancelamentoExportacao = New Threading.CancellationTokenSource()
+        Dim exportacaoConcluida As Boolean = False
+        Dim destinoZip As String = Nothing
 
         Try
             Dim cupomInicial As Integer?
@@ -322,18 +444,9 @@ Public Class FrmPrincipal
             ' Nome do arquivo é sempre o nome da empresa selecionada; se nenhuma pasta
             ' tiver sido escolhida, usa a Área de Trabalho por padrão.
             txtDestino.Text = ObterCaminhoDestinoPadrao()
+            destinoZip = txtDestino.Text
 
             Dim empresaSelecionada = DirectCast(cboEmpresa.SelectedItem, EmpresaItem)
-
-            ' Lista das empresas realmente incluídas nesta exportação — usada só
-            ' pra montar o corpo do e-mail (ver mais abaixo); com "Todas as
-            ' empresas" (Codigo=0) fica preenchida durante o loop por conexão.
-            Dim empresasExportadas As New List(Of EmpresaItem)
-
-            lblStatus.Text = "Contando XMLs..."
-            lblStatus.Visible = True
-            Application.DoEvents()
-
             Dim cfg = ConfiguracaoService.Carregar()
 
             ' Obter filtros de status
@@ -351,322 +464,61 @@ Public Class FrmPrincipal
                 IO.File.Delete(txtDestino.Text)
             End If
 
+            ' Tudo que a exportação precisa é lido dos controles AGORA: daqui em diante
+            ' ela roda em outra thread e não pode encostar na tela.
+            Dim parametros As New ExportacaoManual.Parametros With {
+                .EhSaida = rbSaida.Checked,
+                .Empresa = empresaSelecionada,
+                .Conexoes = cfg.Conexoes,
+                .DataInicial = dtInicio.Value,
+                .DataFinal = dtFim.Value,
+                .IncluirEmitidos = incluirEmitidos,
+                .IncluirCancelados = incluirCancelados,
+                .IncluirInutilizados = incluirInutilizados,
+                .CupomInicial = cupomInicial,
+                .CupomFinal = cupomFinal,
+                .CaminhoDestino = txtDestino.Text
+            }
+
             If rbSaida.Checked Then
-                ' ==========================================
-                ' SAÍDA (NFC-e / NFe)
-                ' ==========================================
-                Dim modelo As Integer
-
-                If rbNFCe.Checked Then
-                    modelo = 65
-                ElseIf rbNFe.Checked Then
-                    modelo = 55
-                Else
-                    modelo = 0 'Ambos
-                End If
-
-                Dim serie As String = txbSerie.Text.Trim()
-                Dim agruparPorSerie As Boolean = chkAgruparPorSerie.Checked
-
-                If empresaSelecionada.Codigo = 0 Then
-                    ' ------------------------------------------
-                    ' TODAS AS EMPRESAS (de todos os bancos configurados)
-                    ' ------------------------------------------
-                    Dim conexoesAbertas As New List(Of NpgsqlConnection)
-
-                    ' Gera os zips de empresa de TODOS os bancos numa lista só e junta tudo
-                    ' no zip final com UMA ÚNICA chamada a MesclarZipsDeEmpresas — chamar o
-                    ' merge uma vez por banco reabriria o zip final em modo Update várias
-                    ' vezes, o que se mostrou instável com as entradas aninhadas de
-                    ' "Exportar por série" (ver ExportadorXML.ExportarSaida).
-                    Dim pastaTemporariaSessao As String = IO.Path.Combine(IO.Path.GetTempPath(), "ExportadorXML_" & Guid.NewGuid().ToString())
-                    IO.Directory.CreateDirectory(pastaTemporariaSessao)
-
-                    Try
-                        Dim totalGeral As Integer = 0
-                        Dim empresasPorConexao As New List(Of (Conn As NpgsqlConnection, Empresas As List(Of EmpresaItem)))
-
-                        For Each banco As ConexaoBanco In cfg.Conexoes
-                            Dim conn = Conexao.Abrir(banco.Servidor, banco.Porta, banco.Banco, banco.Usuario, banco.Senha)
-                            conexoesAbertas.Add(conn)
-
-                            totalGeral += ExportadorXML.ContarXMLs(
-                                conn, 0, dtInicio.Value, dtFim.Value,
-                                incluirEmitidos, incluirCancelados, incluirInutilizados,
-                                modelo, cupomInicial, cupomFinal, serie)
-
-                            Dim empresasDaConexao = EmpresaService.Listar(conn).Where(Function(emp) emp.Codigo <> 0).ToList()
-                            empresasPorConexao.Add((conn, empresasDaConexao))
-                            empresasExportadas.AddRange(empresasDaConexao)
-                        Next
-
-                        pbExportacao.Minimum = 0
-                        pbExportacao.Maximum = totalGeral
-                        pbExportacao.Value = 0
-                        lblQuantidade.Text = $"0 / {totalGeral}"
-                        lblQuantidade.Visible = True
-                        lblStatus.Text = "Exportando..."
-                        Application.DoEvents()
-
-                        Dim totalProcessadoGeral As Integer = 0
-                        Dim arquivosGerados As New List(Of String)
-                        Dim indiceBanco As Integer = 0
-
-                        For Each item In empresasPorConexao
-                            indiceBanco += 1
-                            Dim pastaBanco As String = IO.Path.Combine(pastaTemporariaSessao, "banco" & indiceBanco)
-                            IO.Directory.CreateDirectory(pastaBanco)
-
-                            arquivosGerados.AddRange(ExportadorXML.GerarZipsPorEmpresa(
-                                item.Conn,
-                                item.Empresas,
-                                dtInicio.Value,
-                                dtFim.Value,
-                                pastaBanco,
-                                incluirEmitidos,
-                                incluirCancelados,
-                                incluirInutilizados,
-                                modelo,
-                                cupomInicial,
-                                cupomFinal,
-                                serie,
-                                Sub(status As String)
-                                    lblStatus.Text = status
-                                    Application.DoEvents()
-                                End Sub,
-                                Sub(processados As Integer, totalItem As Integer)
-                                    totalProcessadoGeral += 1
-                                    pbExportacao.Value = Math.Min(totalProcessadoGeral, pbExportacao.Maximum)
-                                    lblQuantidade.Text = $"{totalProcessadoGeral} / {totalGeral}"
-                                    lblQuantidade.Visible = True
-                                    Application.DoEvents()
-                                End Sub,
-                                agruparPorSerie))
-                        Next
-
-                        lblStatus.Text = "Montando ZIP final..."
-                        Application.DoEvents()
-                        ExportadorXML.MesclarZipsDeEmpresas(txtDestino.Text, arquivosGerados)
-                    Finally
-                        For Each conn In conexoesAbertas
-                            conn.Dispose()
-                        Next
-
-                        If IO.Directory.Exists(pastaTemporariaSessao) Then
-                            Try
-                                IO.Directory.Delete(pastaTemporariaSessao, True)
-                            Catch
-                                ' Se algum arquivo estiver em uso, não interrompe a exportação.
-                            End Try
-                        End If
-                    End Try
-                Else
-                    ' ------------------------------------------
-                    ' UMA EMPRESA
-                    ' ------------------------------------------
-                    empresasExportadas.Add(empresaSelecionada)
-
-                    Using conn = Conexao.Abrir(
-                        empresaSelecionada.Conexao.Servidor,
-                        empresaSelecionada.Conexao.Porta,
-                        empresaSelecionada.Conexao.Banco,
-                        empresaSelecionada.Conexao.Usuario,
-                        empresaSelecionada.Conexao.Senha)
-
-                        Dim total As Integer = ExportadorXML.ContarXMLs(
-                            conn,
-                            empresaSelecionada.Codigo,
-                            dtInicio.Value,
-                            dtFim.Value,
-                            incluirEmitidos,
-                            incluirCancelados,
-                            incluirInutilizados,
-                            modelo,
-                            cupomInicial,
-                            cupomFinal,
-                            serie)
-
-                        pbExportacao.Minimum = 0
-                        pbExportacao.Maximum = total
-                        pbExportacao.Value = 0
-
-                        lblQuantidade.Text = $"0 / {total}"
-                        lblQuantidade.Visible = True
-                        lblStatus.Text = "Exportando..."
-                        Application.DoEvents()
-
-                        Dim processadosUnica As Integer = 0
-
-                        ' ExportarSaida abre o zip de destino uma única vez e escreve
-                        ' NFC-e e/ou NFe nele — evita reabrir o mesmo arquivo em modo
-                        ' Update (arriscado com as entradas aninhadas de "Exportar por
-                        ' série", ver comentário em ExportadorXML.ExportarSaida).
-                        ExportadorXML.ExportarSaida(
-                            conn,
-                            empresaSelecionada.Codigo,
-                            dtInicio.Value,
-                            dtFim.Value,
-                            txtDestino.Text,
-                            incluirEmitidos,
-                            incluirCancelados,
-                            incluirInutilizados,
-                            modelo,
-                            cupomInicial,
-                            cupomFinal,
-                            serie,
-                            Sub(processados As Integer, totalItem As Integer)
-                                processadosUnica += 1
-                                pbExportacao.Value = Math.Min(processadosUnica, pbExportacao.Maximum)
-                                lblQuantidade.Text = $"{processadosUnica} / {total}"
-                                Application.DoEvents()
-                            End Sub,
-                            agruparPorSerie)
-                    End Using
-                End If
+                parametros.Modelo = If(rbNFCe.Checked, 65, If(rbNFe.Checked, 55, 0)) ' 0 = Ambos
+                parametros.Serie = txbSerie.Text.Trim()
+                parametros.AgruparPorSerie = chkAgruparPorSerie.Checked
             Else
-                ' ==========================================
-                ' ENTRADA (Compras Próprias / Devoluções de Venda / Compras de
-                ' Fornecedores — esta última só a partir do DS Estoque 4.8.239)
-                ' ==========================================
-                Dim cod_fornecedor As Integer = If(cboFornecedor.SelectedValue IsNot Nothing, CInt(cboFornecedor.SelectedValue), 0)
-                Dim tipoEntrada As Integer = ObterTipoEntradaSelecionado()
-
-                If empresaSelecionada.Codigo = 0 Then
-                    ' ------------------------------------------
-                    ' TODAS AS EMPRESAS (de todos os bancos configurados) — gera
-                    ' os zips de empresa de TODOS os bancos numa lista só e
-                    ' junta tudo no zip final com UMA ÚNICA chamada, pelo mesmo
-                    ' motivo da Saída (ver ExportadorXML.ExportarEntrada).
-                    ' ------------------------------------------
-                    Dim conexoesAbertasEntrada As New List(Of NpgsqlConnection)
-                    Dim pastaTemporariaSessaoEntrada As String = IO.Path.Combine(IO.Path.GetTempPath(), "ExportadorXML_" & Guid.NewGuid().ToString())
-                    IO.Directory.CreateDirectory(pastaTemporariaSessaoEntrada)
-
-                    Try
-                        Dim totalGeral As Integer = 0
-                        Dim empresasPorConexaoEntrada As New List(Of (Conn As NpgsqlConnection, Empresas As List(Of EmpresaItem)))
-
-                        For Each banco As ConexaoBanco In cfg.Conexoes
-                            Dim conn = Conexao.Abrir(banco.Servidor, banco.Porta, banco.Banco, banco.Usuario, banco.Senha)
-                            conexoesAbertasEntrada.Add(conn)
-
-                            totalGeral += ExportadorXML.ContarXMLsEntrada(
-                                conn, 0, cod_fornecedor, dtInicio.Value, dtFim.Value,
-                                incluirEmitidos, incluirCancelados, tipoEntrada)
-
-                            Dim empresasDaConexao = EmpresaService.Listar(conn).Where(Function(emp) emp.Codigo <> 0).ToList()
-                            empresasPorConexaoEntrada.Add((conn, empresasDaConexao))
-                            empresasExportadas.AddRange(empresasDaConexao)
-                        Next
-
-                        pbExportacao.Minimum = 0
-                        pbExportacao.Maximum = totalGeral
-                        pbExportacao.Value = 0
-                        lblQuantidade.Text = $"0 / {totalGeral}"
-                        lblQuantidade.Visible = True
-                        lblStatus.Text = "Exportando..."
-                        Application.DoEvents()
-
-                        Dim totalProcessadoGeral As Integer = 0
-                        Dim arquivosGeradosEntrada As New List(Of String)
-                        Dim indiceBancoEntrada As Integer = 0
-
-                        For Each item In empresasPorConexaoEntrada
-                            indiceBancoEntrada += 1
-                            Dim pastaBancoEntrada As String = IO.Path.Combine(pastaTemporariaSessaoEntrada, "banco" & indiceBancoEntrada)
-                            IO.Directory.CreateDirectory(pastaBancoEntrada)
-
-                            arquivosGeradosEntrada.AddRange(ExportadorXML.GerarZipsPorEmpresaEntrada(
-                                item.Conn,
-                                item.Empresas,
-                                cod_fornecedor,
-                                dtInicio.Value,
-                                dtFim.Value,
-                                pastaBancoEntrada,
-                                incluirEmitidos,
-                                incluirCancelados,
-                                tipoEntrada,
-                                Sub(status As String)
-                                    lblStatus.Text = status
-                                    Application.DoEvents()
-                                End Sub,
-                                Sub(processados As Integer, totalItem As Integer)
-                                    totalProcessadoGeral += 1
-                                    pbExportacao.Value = Math.Min(totalProcessadoGeral, pbExportacao.Maximum)
-                                    lblQuantidade.Text = $"{totalProcessadoGeral} / {totalGeral}"
-                                    lblQuantidade.Visible = True
-                                    Application.DoEvents()
-                                End Sub))
-                        Next
-
-                        lblStatus.Text = "Montando ZIP final..."
-                        Application.DoEvents()
-                        ExportadorXML.MesclarZipsDeEmpresas(txtDestino.Text, arquivosGeradosEntrada)
-                    Finally
-                        For Each conn In conexoesAbertasEntrada
-                            conn.Dispose()
-                        Next
-
-                        If IO.Directory.Exists(pastaTemporariaSessaoEntrada) Then
-                            Try
-                                IO.Directory.Delete(pastaTemporariaSessaoEntrada, True)
-                            Catch
-                                ' Se algum arquivo estiver em uso, não interrompe a exportação.
-                            End Try
-                        End If
-                    End Try
-                Else
-                    ' ------------------------------------------
-                    ' UMA EMPRESA
-                    ' ------------------------------------------
-                    empresasExportadas.Add(empresaSelecionada)
-
-                    Using conn = Conexao.Abrir(
-                        empresaSelecionada.Conexao.Servidor,
-                        empresaSelecionada.Conexao.Porta,
-                        empresaSelecionada.Conexao.Banco,
-                        empresaSelecionada.Conexao.Usuario,
-                        empresaSelecionada.Conexao.Senha)
-
-                        Dim total As Integer = ExportadorXML.ContarXMLsEntrada(
-                            conn, empresaSelecionada.Codigo, cod_fornecedor, dtInicio.Value, dtFim.Value,
-                            incluirEmitidos, incluirCancelados, tipoEntrada)
-
-                        pbExportacao.Minimum = 0
-                        pbExportacao.Maximum = total
-                        pbExportacao.Value = 0
-                        lblQuantidade.Text = $"0 / {total}"
-                        lblQuantidade.Visible = True
-                        lblStatus.Text = "Exportando..."
-                        Application.DoEvents()
-
-                        Dim processadosUnica As Integer = 0
-
-                        ' ExportarEntrada abre o zip de destino uma única vez e escreve
-                        ' os tipos aplicáveis nele — evita reabrir o mesmo arquivo em
-                        ' modo Update entre Próprias/Devoluções/Fornecedores.
-                        ExportadorXML.ExportarEntrada(
-                            conn, empresaSelecionada.Codigo, cod_fornecedor, dtInicio.Value, dtFim.Value, txtDestino.Text,
-                            incluirEmitidos, incluirCancelados, tipoEntrada,
-                            Sub(processados As Integer, totalItem As Integer)
-                                processadosUnica += 1
-                                pbExportacao.Value = Math.Min(processadosUnica, pbExportacao.Maximum)
-                                lblQuantidade.Text = $"{processadosUnica} / {total}"
-                                Application.DoEvents()
-                            End Sub)
-                    End Using
-                End If
+                ' Compras Próprias / Devoluções de Venda / Compras de Fornecedores
+                ' (esta última só a partir do DS Estoque 4.8.239).
+                parametros.CodFornecedor = If(cboFornecedor.SelectedValue IsNot Nothing, CInt(cboFornecedor.SelectedValue), 0)
+                parametros.TipoEntrada = ObterTipoEntradaSelecionado()
             End If
 
-            pbExportacao.Value = pbExportacao.Maximum
-            lblQuantidade.Text = $"{pbExportacao.Maximum} / {pbExportacao.Maximum}"
-            lblQuantidade.Visible = True
+            DefinirExportando(True)
+            lblStatus.Text = "Contando XMLs..."
+            lblStatus.Visible = True
+            AtualizarBarraProgresso(0, 0)
+
+            ' Progress(Of T) devolve os avisos pra thread da tela (ele guarda o
+            ' contexto de quem o criou, que aqui é a thread da interface).
+            Dim status As IProgress(Of String) = New Progress(Of String)(Sub(texto) lblStatus.Text = texto)
+            Dim andamento As IProgress(Of (Processados As Integer, Total As Integer)) =
+                New Progress(Of (Processados As Integer, Total As Integer))(Sub(p) AtualizarBarraProgresso(p.Processados, p.Total))
+            Dim token = _cancelamentoExportacao.Token
+
+            Dim resultado = Await Task.Run(
+                Function() ExportacaoManual.Executar(
+                    parametros,
+                    Sub(texto) status.Report(texto),
+                    Sub(processados, total) andamento.Report((processados, total)),
+                    token))
+
+            exportacaoConcluida = True
+
+            AtualizarBarraProgresso(resultado.TotalXmls, resultado.TotalXmls)
             lblStatus.Text = "Concluído!"
             lblStatus.Visible = True
 
             LogService.RegistrarAtividade(
                 $"Exportar: Empresa=""{empresaSelecionada.Nome}"", Período={dtInicio.Value:dd/MM/yyyy}-{dtFim.Value:dd/MM/yyyy} " &
-                $"-> {pbExportacao.Maximum} XML(s) exportado(s) em ""{txtDestino.Text}""")
+                $"-> {resultado.TotalXmls} XML(s) exportado(s) em ""{txtDestino.Text}""")
 
             Dim resposta = MessageBox.Show(
                 "Exportação concluída." & vbCrLf & vbCrLf &
@@ -687,7 +539,7 @@ Public Class FrmPrincipal
                     ' incluída (nome + CNPJ, quando cadastrado) pra quem recebe
                     ' saber exatamente o que está no ZIP sem precisar abri-lo.
                     Dim listaEmpresasTexto As String =
-                        String.Join(", ", empresasExportadas.Select(
+                        String.Join(", ", resultado.EmpresasExportadas.Select(
                             Function(emp) If(String.IsNullOrWhiteSpace(emp.CNPJ), emp.Nome, $"{emp.Nome} ({emp.CNPJ})")))
 
                     assuntoEmail = $"XMLs - Competência {competenciaExibicao}"
@@ -732,7 +584,7 @@ Public Class FrmPrincipal
 
                 Dim destinatarioFinal As String
                 Dim configEmail As (Servidor As String, Porta As Integer, Usuario As String, Senha As String, Remetente As String, UsarSSL As Boolean)
-                Using frmEnvio As New FrmOpcoesEnvio(cfgApp, empresasExportadas, empresaSelecionada.Codigo = 0)
+                Using frmEnvio As New FrmOpcoesEnvio(cfgApp, resultado.EmpresasExportadas, empresaSelecionada.Codigo = 0)
                     If frmEnvio.ShowDialog(Me) <> DialogResult.OK Then
                         LogService.RegistrarAtividade("Exportar: envio por e-mail cancelado pelo usuário")
                         Exit Sub
@@ -772,19 +624,66 @@ Public Class FrmPrincipal
                 MessageBox.Show("E-mail enviado com sucesso!", "Sucesso", MessageBoxButtons.OK, MessageBoxIcon.Information)
             End If
 
+        Catch ex As OperationCanceledException
+            ApagarZipParcial(destinoZip)
+            lblStatus.Text = "Exportação cancelada."
+            lblStatus.Visible = True
+            LogService.RegistrarAtividade("Exportar: cancelado pelo usuário")
         Catch ex As Exception
+            ' Um ZIP incompleto no destino pareceria uma exportação normal; só some se
+            ' a falha foi ANTES da exportação terminar (depois disso o ZIP está bom).
+            If Not exportacaoConcluida Then ApagarZipParcial(destinoZip)
+
             LogService.RegistrarAtividade($"Exportar -> ERRO: {ErroAmigavel.Traduzir(ex)} | Técnico: {ex}")
             lblStatus.Text = "Falha na exportação."
             MessageBox.Show($"Não foi possível concluir a exportação." & vbCrLf & vbCrLf & ErroAmigavel.Traduzir(ex),
                             "Erro na exportação", MessageBoxButtons.OK, MessageBoxIcon.Error)
         Finally
             operacao.Dispose()
+            _cancelamentoExportacao?.Dispose()
+            _cancelamentoExportacao = Nothing
             _exportando = False
+            DefinirExportando(False)
         End Try
     End Sub
 
-    ''' <summary>True enquanto uma exportação manual está em andamento (impede clique duplo / reentrada via DoEvents).</summary>
+    ''' <summary>True enquanto uma exportação manual está em andamento (o segundo clique no botão vira "cancelar").</summary>
     Private _exportando As Boolean
+
+    ''' <summary>Permite cancelar a exportação manual em andamento (null quando não há nenhuma).</summary>
+    Private _cancelamentoExportacao As Threading.CancellationTokenSource
+
+    ''' <summary>
+    ''' Trava/destrava a tela durante a exportação: os filtros e o destino não
+    ''' podem mudar no meio, e o botão Exportar vira "Cancelar".
+    ''' </summary>
+    Private Sub DefinirExportando(exportando As Boolean)
+        grpFiltros.Enabled = Not exportando
+        btnDestino.Enabled = Not exportando
+        btnPesquisar.Enabled = Not exportando
+        btnGerarXml.Enabled = Not exportando
+        btnExportar.Enabled = True
+        btnExportar.Text = If(exportando, "Cancelar", "Exportar")
+    End Sub
+
+    Private Sub AtualizarBarraProgresso(processados As Integer, total As Integer)
+        pbExportacao.Minimum = 0
+        pbExportacao.Maximum = Math.Max(total, 0)
+        pbExportacao.Value = Math.Min(Math.Max(processados, 0), pbExportacao.Maximum)
+        lblQuantidade.Text = $"{processados} / {total}"
+        lblQuantidade.Visible = True
+    End Sub
+
+    ''' <summary>Apaga o ZIP de uma exportação cancelada ou que falhou no meio (nunca deixa arquivo incompleto no destino).</summary>
+    Private Shared Sub ApagarZipParcial(caminho As String)
+        If String.IsNullOrWhiteSpace(caminho) Then Return
+
+        Try
+            If IO.File.Exists(caminho) Then IO.File.Delete(caminho)
+        Catch ex As Exception
+            LogService.RegistrarFalhaTolerada($"Não foi possível apagar o ZIP incompleto {caminho}", ex)
+        End Try
+    End Sub
 
     ''' <summary>
     ''' Monta o caminho padrão de exportação.
@@ -999,7 +898,8 @@ Public Class FrmPrincipal
             Using conn = Conexao.Abrir(banco.Servidor, banco.Porta, banco.Banco, banco.Usuario, banco.Senha)
                 Return FornecedorService.Listar(conn)
             End Using
-        Catch
+        Catch ex As Exception
+            LogService.RegistrarFalhaTolerada($"Não foi possível carregar os fornecedores do banco {banco.Nome}", ex)
             Return Nothing
         End Try
     End Function

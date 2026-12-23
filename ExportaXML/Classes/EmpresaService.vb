@@ -67,6 +67,7 @@ Public Class EmpresaService
         Dim sql =
     "SELECT codigo, razao, cnpj
 FROM empresas
+WHERE dt_exc IS NULL
 ORDER BY codigo"
 
         Using cmd As New NpgsqlCommand(sql, conn)

@@ -379,8 +379,9 @@ Public Class AgendamentoService
             Dim r = ConfiguracaoService.MigrarEscopoLegado(todas)
             If r > 0 Then LogService.Registrar(caminhoLog, $"{r} cadastro(s) antigo(s) de e-mail/destinatário convertido(s) para o formato por banco (sem alterar o comportamento).")
             Return ConfiguracaoService.Carregar()
-        Catch
+        Catch ex As Exception
             ' Algum banco fora do ar: lista incompleta, não migra agora (a execução abaixo reporta o problema de conexão).
+            LogService.RegistrarFalhaTolerada("Migração dos cadastros antigos de e-mail/destinatário adiada", ex, caminhoLog)
             Return cfg
         End Try
     End Function
@@ -404,7 +405,8 @@ Public Class AgendamentoService
                 LogService.Registrar(caminhoLog, msg)
                 RegistrarNoEventLog(msg)
             End If
-        Catch
+        Catch ex As Exception
+            LogService.RegistrarFalhaTolerada("Não foi possível verificar competências puladas", ex, caminhoLog)
         End Try
     End Sub
 
@@ -426,7 +428,8 @@ Public Class AgendamentoService
             End If
 
             Diagnostics.EventLog.WriteEntry(origem, mensagem, Diagnostics.EventLogEntryType.Error)
-        Catch
+        Catch ex As Exception
+            LogService.RegistrarFalhaTolerada("Não foi possível gravar no Log de Eventos do Windows", ex)
         End Try
     End Sub
 
@@ -454,8 +457,9 @@ Public Class AgendamentoService
                 Try
                     Dim b = cfg.Conexoes(0)
                     conn = Conexao.Abrir(b.Servidor, b.Porta, b.Banco, b.Usuario, b.Senha)
-                Catch
+                Catch ex As Exception
                     conn = Nothing
+                    LogService.RegistrarFalhaTolerada("Não foi possível conectar ao banco para ler a conta de e-mail do alerta de falha", ex, caminhoLog)
                 End Try
             End If
 
@@ -525,7 +529,8 @@ Public Class AgendamentoService
                 Dim dbVal = DestinatarioService.ObterPadrao(conn, codigoEmpresa)
                 If Not String.IsNullOrWhiteSpace(dbVal) Then Return dbVal
             End If
-        Catch
+        Catch ex As Exception
+            LogService.RegistrarFalhaTolerada($"Não foi possível ler o destinatário da empresa {codigoEmpresa} no banco", ex)
         End Try
 
         ' 3) procurar local Global (codigo 0)

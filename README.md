@@ -41,6 +41,8 @@ aplicativo: **[docs/Manual_Funcionalidades.pdf](docs/Manual_Funcionalidades.pdf)
 ```
 ExportaXML/
   Classes/        Regras de negócio (exportação, agendamento, atualização, e-mail, log, conexão)
+                  ExportadorXML.*.vb  = mesma classe dividida por assunto (Saída, Entrada, Empresas, Filtros SQL)
+                  ExportacaoManual.vb = a exportação do botão "Exportar", sem dependência de tela
   Config/         Modelo de configuração persistida (config.json) e serviço de leitura/gravação
   Forms/          Telas (principal, configurar servidor, configurar e-mail)
   Models/         Modelo de configuração (versão atual, usada de fato)

@@ -89,8 +89,9 @@ Public Class ConfiguracaoEmailService
                             Return (servidor, porta, usuario, senha, usuario, ssl)
                         End If
                     End If
-                Catch
+                Catch ex As Exception
                     ' Falha ao consultar o banco: cai pro Global abaixo.
+                    LogService.RegistrarFalhaTolerada($"Não foi possível ler o e-mail da empresa {codigoEmpresa} no banco; usando a configuração Global", ex)
                 End Try
             End If
         End If
@@ -105,7 +106,8 @@ Public Class ConfiguracaoEmailService
                 If BuscarConfiguracao(conn, 0, servidorG, portaG, usuarioG, senhaG, sslG) Then
                     Return (servidorG, portaG, usuarioG, senhaG, usuarioG, sslG)
                 End If
-            Catch
+            Catch ex As Exception
+                LogService.RegistrarFalhaTolerada("Não foi possível ler o e-mail Global no banco; usando o configurado manualmente", ex)
             End Try
         End If
 

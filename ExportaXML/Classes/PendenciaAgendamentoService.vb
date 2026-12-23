@@ -99,7 +99,8 @@ Public Class PendenciaAgendamentoService
                 Dim p = JsonSerializer.Deserialize(Of PendenciaAgendamento)(File.ReadAllText(Caminho))
                 If p IsNot Nothing AndAlso p.EmpresasEnviadas Is Nothing Then p.EmpresasEnviadas = New List(Of String)
                 Return p
-            Catch
+            Catch ex As Exception
+                LogService.RegistrarFalhaTolerada($"Estado do agendamento ilegível em {Caminho}; tratado como inexistente", ex, Path.Combine(LogService.PastaLogs, "Agendamento_Geral.log"))
                 Return Nothing
             End Try
         End SyncLock

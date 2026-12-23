@@ -48,8 +48,9 @@ Public Class FrmDestinatarios
                                     Dim display = $"{emp.Nome} - {d}"
                                     If Not lbEmails.Items.Contains(display) Then lbEmails.Items.Add(display)
                                 Next
-                            Catch
-                                ' ignora falhas por empresa
+                            Catch exEmp As Exception
+                                ' Uma empresa com problema não impede de listar as demais.
+                                LogService.RegistrarFalhaTolerada($"Não foi possível listar os destinatários da empresa {emp.Codigo}", exEmp)
                             End Try
                         Next
                     Catch ex As Exception
